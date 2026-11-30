@@ -1,0 +1,295 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{array}
+\usepackage{xurl}
+\newcommand{\mk}[1]{{\scriptsize\path{#1}}}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Detecting Phishing Email with Pre-Click Data:\\ A Frozen-Protocol Test of 90\% Recall at 0.1\% False-Positive Rate}
+
+\author{\IEEEauthorblockN{Adam Levin, Owen Carter, Cassidy Khachetoorian, Jack Nardi}
+\IEEEauthorblockA{CSEC.520.01\\
+Project 3 final report}}
+
+\maketitle
+
+\begin{abstract}
+A mail gateway must catch most malicious email while quarantining almost no legitimate mail. We test whether a classifier that sees only pre-click data (message text and URL domains) can reach at least 90\% recall at a 0.1\% false-positive rate (FPR), with the threshold chosen on validation data only. We build a leakage-controlled pipeline on the Hugging Face dataset PhishingEmailDetectionv2.0 (17,004 cleaned emails), compare a rule baseline, TF-IDF with logistic regression, and a text CNN, and freeze thresholds and models before scoring the test split once. The hypothesis is not supported. On the frozen test split the CNN reaches 25.9\% recall (95\% CI 23.2--28.7\%) at a realized FPR of 0.06\%, and TF-IDF reaches 53.1\% at 0.19\%, even though both rank messages almost perfectly (ROC-AUC 0.997). A fixed 0.5 threshold gives about 97\% recall but 0.9--2.4\% FPR. The 0.1\% threshold is set by about two validation emails and is unstable under resampling. On a held-out stress corpus from other sources the frozen thresholds catch 1--10\% of phishing. A formatting-only control reaches ROC-AUC 0.76, and top-weighted terms such as ``enron'' and ``linguistics'' show that part of the apparent skill is source identification. A second full run reproduced all model hashes, thresholds and scores.
+\end{abstract}
+
+\begin{IEEEkeywords}
+phishing email detection, text classification, convolutional neural network, operating-point evaluation, dataset leakage, reproducibility
+\end{IEEEkeywords}
+
+\section{Introduction and Threat Model}
+Phishing remains a leading route into organizations: the Anti-Phishing Working Group counted 1,069,681 phishing attacks in the second quarter of 2026 \cite{apwg2026}, and the 2026 Verizon Data Breach Investigations Report lists phishing as the initial access vector in 16\% of breaches \cite{verizon2026}. A gateway classifier is useful only at a very low false-alarm rate: at 10,000 messages a day, a 0.1\% false-positive rate (FPR) is about 10 false quarantines, while 1\% is 100.
+
+\textbf{Threat model.} The attacker sends email to users behind a mail gateway and wants it delivered and clicked. The defender scores each inbound message before delivery and quarantines messages above a threshold for an analyst to release or confirm. The classifier sees only \emph{pre-click} data: the message text and the domains of any URLs in it. It does not see sender reputation, headers, attachments, or what a link leads to after a click. We assume a non-adaptive attacker: messages are not crafted against our model, so the results are an optimistic bound for an adaptive adversary. The defender's constraint is the false-alarm budget (0.1\% FPR) and the goal is high recall under it.
+
+Most published email classifiers report accuracy or F1 on a random split of one corpus. That says little about the operating point a defender needs, and it can hide duplicated messages and source artifacts. This project asks a narrower question and fixes the test in advance.
+
+\textbf{Hypothesis.} A deep neural network reaches at least 90\% recall at 0.1\% FPR on a frozen test split, using a threshold equal to the 99.9th percentile of validation legitimate scores.
+
+\textbf{Contributions.} (1) A leakage-controlled pipeline with cluster-based splits, frozen split identifiers, a freeze manifest taken before test scoring, and a test split scored once. (2) An evaluation at a fixed operating point with realized FPR, Wilson and bootstrap intervals, and precision at deployment prevalence. (3) Controls that expose source leakage and a held-out stress corpus from different sources. (4) A negative result with its causes, reproduced from raw data in two full runs.
+
+\section{Related Work}
+Champa et al.\ curated the public phishing and spam email corpora that we use for stress testing (Nazario, CEAS-08, Nigerian Fraud, SpamAssassin, among others) and released them as one collection \cite{champa2023zenodo}. Their companion papers study dataset curation and feature analysis for machine-learning detection \cite{champa2024curated} and why phishing emails escape detection \cite{champa2024why}. We use their files as data and do not compare against their reported metrics.
+
+Mendes et al.\ built the MeAJOR corpus of 135,894 labelled emails from Nazario, Nigerian Fraud and TREC sources, and evaluated random forests, XGBoost, an MLP and a CNN; XGBoost with text and URL features reached 98.34\% F1 \cite{mendes2025meajor}. Their protocol is cross-validation plus a single 80/20 holdout on the merged corpus, with no cross-dataset test, and they note that heavy use of Enron for benign mail may introduce bias. Kim's CNN for sentence classification \cite{kim2014cnn} is the architecture family for our deep model. Table~\ref{tab:compare} compares the evaluation designs.
+
+\begin{table}[t]
+\centering
+\caption{Evaluation design compared with the closest prior work (as reported by its authors).}
+\label{tab:compare}
+\small
+\begin{tabular}{p{1.9cm}p{2.9cm}p{2.9cm}}
+\toprule
+ & MeAJOR \cite{mendes2025meajor} & This work \\
+\midrule
+Data & 135,894 merged emails, five sources & 17,004 emails, one source (D1) \\
+Split & 80/20 holdout and 5-fold CV & Cluster-based 70/15/15, frozen \\
+Near-duplicates & Duplicates and empty rows removed & Exact removed; near-duplicate clusters kept in one split \\
+Headline metric & F1 (98.34\%) & Recall at 0.1\% FPR \\
+Threshold & Not the focus & Fixed on validation, then frozen \\
+Cross-source test & None reported & Held-out stress corpus \\
+Leakage controls & Not reported & Formatting-only control, term audit \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The headline numbers are not comparable: F1 at a default threshold on a random split answers a different question than recall at 0.1\% FPR. Our ranking quality is similarly high on D1 (ROC-AUC 0.997), which is why the failure at the strict operating point and on the stress corpus is the informative result.
+
+\section{Data Acquisition and Audit}
+\subsection{Training corpus (D1)}
+We use PhishingEmailDetectionv2.0 from Hugging Face \cite{cybersectony2024d1}, obtained with \texttt{git clone} and the three parquet files renamed \texttt{train}, \texttt{validation} and \texttt{test} (retrieved 2026-11-11; the Hugging Face commit hash was not recorded, so files are pinned by SHA-256). It has 200,000 rows, of which 22,644 are emails (label 0 legitimate, 1 phishing, 11,322 each); the other 177,356 are URL-only and are dropped. Labels are inherited from the dataset authors. The proposal's second dataset (D2) was not used: D1 passed the audit and size floor, and the team chose D1 alone.
+
+\subsection{Normalization, duplicates and splits}
+We decode MIME, quoted-printable and base64; strip HTML, CSS and script; apply Unicode NFKC; lowercase; replace each URL by a domain token and a URL count; mask numbers, addresses and phone numbers; drop rows that are empty or shorter than 10 tokens; and truncate to 5,000 characters (median 169 tokens). Exact duplicates (SHA-256 of the normalized text) were removed. MinHash with 128 permutations, word 3-grams and Jaccard threshold 0.8 \cite{broder1997} found 544 near-duplicate clusters of two or more emails (1,586 emails; largest 27; none with mixed labels); clusters were kept whole and used as split groups. Table~\ref{tab:funnel} gives the counts. Exact deduplication removed 40\% of the phishing class, reflecting heavy repetition of promotional mail; we did not train without deduplication, so its effect on recall was not measured.
+
+\begin{table}[t]
+\centering
+\caption{Data funnel for D1.}
+\label{tab:funnel}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Stage & Emails & Legit. & Phish. \\
+\midrule
+Labels 0 and 1 & 22,644 & 11,322 & 11,322 \\
+After 709 empty, 215 short & 21,720 & 11,069 & 10,651 \\
+After exact dedup (4,716) & 17,004 & 10,637 & 6,367 \\
+\midrule
+Train (70\%) & 11,902 & 7,445 & 4,457 \\
+Validation (15\%) & 2,551 & 1,596 & 955 \\
+Test (15\%) & 2,551 & 1,596 & 955 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Splits are class-stratified over clusters with seed 42 and frozen in \texttt{splits.csv}, whose SHA-256 is verified on every load. An independent check found no cluster, exact duplicate or near-duplicate pair (0 of 1,702 pairs) across splits, and the TF-IDF and CNN vocabularies equal a refit on the training split only.
+
+\subsection{Label audit}
+We labeled 200 emails (100 per class) blind, against a protocol fixed before sampling. Of 98 definite legitimate and 98 definite phishing emails, 0 and 2 disagreed with the dataset label; the weighted error was 0.76\% (2.75\% if the four unclear items count as errors), far below the 15\% trigger. An earlier transcription error in our label entry was found and corrected, and the discarded file is kept. The auditor worked from text only. Informally, only about 10 of the 100 ``phishing'' emails were fraud or credential lures; the rest were commercial spam, so we scope the claim to malicious or unsolicited mail.
+
+\subsection{Held-out stress corpus}
+Stress positives are Nazario phishing emails (1,556 usable) and negatives are CEAS-08 legitimate emails (17,293 usable), from the Champa et al.\ collection \cite{champa2023zenodo}, obtained by \texttt{git clone} of a GitHub mirror (pinned commit) whose md5 sums match the Zenodo record. Neither has exact or near overlap with D1. SpamAssassin was rejected because 43\% of its rows overlap D1. Within-corpus exact deduplication removed 269 rows (about 1.4\%), leaving 18,580 emails (1,524 phishing). A cluster-grouped 50/50 split gives Part A (9,290 emails, 762 phishing, 8.2\% prevalence) and Part B, scaled down to 1.0\% prevalence (8,614 emails, 86 phishing).
+
+\section{Implementation}
+\textbf{B0} is a non-learned rule score: urgency, credential and payment words (1 point each), URL count (0.5 each, capped at 10) and capital ratio times 10. \textbf{B1} is TF-IDF (word 1--2 grams, 50,000 features, sublinear term frequency) with L2 logistic regression ($C=1$). \textbf{B2} is a text CNN in the style of Kim \cite{kim2014cnn}: the first 256 tokens, 128-dimensional embeddings, parallel one-dimensional convolutions of widths 3, 4 and 5 with 128 filters each, max-pooling, a 64-unit dense layer with dropout 0.3, and one logit; 4,061,697 parameters and a 30,000-word vocabulary built from the training split. Training uses Adam (learning rate $10^{-3}$), batch size 64, binary cross-entropy, and early stopping on validation PR-AUC (patience 3), on CPU. All components are fit on the training split only.
+
+The code is a Python pipeline (pandas, scikit-learn, PyTorch) driven by a Makefile; \texttt{make reproduce} checks raw checksums, runs 14 unit tests, builds the data, trains, freezes, scores test once and runs the stress test. Every random step uses seed 42. Targets that could change frozen files refuse to run after the freeze unless forced.
+
+\section{Experimental Design}
+\textbf{Operating point.} The threshold is the 99.9th percentile of validation legitimate scores, and a message is flagged when its score exceeds it. Validation holds 1,596 legitimate emails, so the threshold is set by the top two scores. We report the realized FPR beside recall, Wilson 95\% intervals \cite{wilson1927}, and precision at 1\% and 0.1\% prevalence, computed as $\text{TPR}\,\pi / (\text{TPR}\,\pi + \text{FPR}\,(1-\pi))$.
+
+\textbf{Protocol.} After training, the data, model files and thresholds were hashed into a freeze manifest. The test split was then scored exactly once, guarded by a lock file, and the stress corpus afterwards.
+
+\textbf{Experiments.} E1 compares text only, text plus URL-domain tokens, and a formatting-only control (capital ratio, length, URL count). E2 compares a fixed 0.5 threshold, the validation-selected threshold, and isotonic-calibrated scores. A threshold-robustness bootstrap resamples validation 1,000 times, derives the threshold in bag and measures recall and FPR out of bag (OOB). E1, E2 and the bootstrap use validation only. Appendix~\ref{app:trace} maps every reported number to \texttt{results/metrics.json}.
+
+\section{Results and Discussion}
+\subsection{Frozen test split}
+Table~\ref{tab:test} gives the main result. The hypothesis is rejected: even the upper confidence bound for B2 recall (28.7\%) is far below 90\%, and B2 does worse than B1.
+
+\begin{table}[t]
+\centering
+\caption{Test split (955 phishing, 1,596 legitimate) at the frozen 0.1\% FPR threshold. Precision is at 1\% prevalence.}
+\label{tab:test}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Recall & 95\% CI & FPR & Prec. & ROC-AUC \\
+\midrule
+B0 rule & 0.7\% & 0.4--1.5 & 0.06\% & 10.6\% & 0.583 \\
+B1 TF-IDF+LR & 53.1\% & 49.9--56.2 & 0.19\% & 74.0\% & 0.997 \\
+B2 CNN & 25.9\% & 23.2--28.7 & 0.06\% & 80.7\% & 0.997 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The models rank well and fail only at the strict operating point. At a fixed 0.5 threshold, B1 catches 97.0\% of phishing (95\% CI 95.7--97.9\%) at 0.94\% FPR, and B2 catches 97.9\% (96.8--98.6\%) at 1.94\% FPR. Those false-positive rates are 9 to 19 times the 0.1\% budget, or about 90 to 190 false quarantines per 10,000 messages instead of 10 (Figure~\ref{fig:recall} shows the recall gap to the 90\% target).
+
+\subsection{Why the strict threshold costs recall}
+The B2 threshold is 0.99986, set by about two legitimate validation emails, and those emails read like promotions. The CNN is also overconfident: its training loss fell from 0.26 to 0.0007 over six epochs while validation PR-AUC peaked at 0.989 in epoch 3, so scores bunch near 1.0 and the top of the legitimate tail lies inside the phishing mass. The threshold is also unstable (Table~\ref{tab:robust}): about a quarter of bootstrap resamples gave an out-of-bag FPR above 0.2\%, and B2's out-of-bag recall ranged from 20.6\% to 51.2\%. A 0.1\% FPR target cannot be set reliably from about 1,600 legitimate examples.
+
+\begin{table}[t]
+\centering
+\caption{Threshold robustness on validation (1,000 bootstrap resamples; median and 2.5--97.5 percentile range; last column is the share of runs).}
+\label{tab:robust}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Model & Threshold & OOB recall (\%) & OOB FPR $>0.2\%$ \\
+\midrule
+B1 & 0.887 (0.858--0.907) & 48.8 (36.7--61.9) & 22.9\% \\
+B2 & 0.9999 (0.9994--0.9999) & 26.4 (20.6--51.2) & 24.5\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Feature and threshold experiments (validation)}
+Adding URL-domain tokens barely helps, and formatting alone separates the classes (Table~\ref{tab:e1}). A formatting-only control should sit near ROC-AUC 0.5 if the classes differed only in content; at 0.76 it does not. The largest B1 weights confirm a source effect: legitimate-class terms include ``enron'', ``wrote'', ``thanks'', ``language'', ``university'' and ``linguistics'', while phishing-class terms are ``click'', ``free'', ``money'' and ``remove''. In E2, isotonic calibration lowered B1's expected calibration error from 0.092 to 0.008 but, being monotone, leaves recall at a fixed FPR unchanged; B2's raw scores were already well calibrated (0.010).
+
+\begin{table}[t]
+\centering
+\caption{E1 on validation: B1 at the 0.1\% FPR threshold.}
+\label{tab:e1}
+\small
+\begin{tabular}{lrr}
+\toprule
+Feature set & Recall & ROC-AUC \\
+\midrule
+Text only & 48.4\% & 0.996 \\
+Text plus URL-domain tokens & 49.2\% & 0.996 \\
+Formatting only (caps, length, URLs) & 8.1\% & 0.760 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Held-out stress test}
+Table~\ref{tab:stress} applies the frozen thresholds, with no retuning, to mail from other sources. Recall falls to 1--10\% and the FPR rises to 4 to 8 times the target, because mailing-list mail in CEAS-08 scores higher than D1's legitimate mail. ROC-AUC stays at 0.93--0.96 for B1 and B2, so the ordering still carries information, and a threshold calibrated on the new source would behave better. At 1\% prevalence, precision is 14\% for B1 and 3\% for B2 (Figure~\ref{fig:pr}).
+
+\begin{table}[t]
+\centering
+\caption{Stress test at the frozen thresholds. Part A: 762 phishing, 8,528 legitimate. Part B: 86 phishing, 8,528 legitimate.}
+\label{tab:stress}
+\small
+\begin{tabular}{llrrrr}
+\toprule
+Part & Model & Recall & FPR & Prec. & ROC-AUC \\
+\midrule
+A & B0 & 2.8\% & 0.48\% & 33.9\% & 0.77 \\
+A & B1 & 8.0\% & 0.77\% & 48.0\% & 0.96 \\
+A & B2 & 1.6\% & 0.46\% & 23.5\% & 0.94 \\
+B & B0 & 3.5\% & 0.43\% & 7.5\% & 0.77 \\
+B & B1 & 10.5\% & 0.66\% & 13.8\% & 0.95 \\
+B & B2 & 1.2\% & 0.38\% & 3.0\% & 0.93 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/pr_curves.png}
+\caption{Precision--recall curves on validation, test, and the two stress sets (\texttt{results/figures/pr\_curves.png}). B1 and B2 are near-perfect on D1 and fall sharply on the stress corpus.}
+\label{fig:pr}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/recall_at_frozen_threshold.png}
+\caption{Recall at the frozen 0.1\% FPR threshold (\texttt{results/figures/recall\_at\_frozen\_threshold.png}). The dotted line is the 90\% target.}
+\label{fig:recall}
+\end{figure}
+
+\subsection{Discussion}
+Three effects combine. First, the strict operating point is determined by a handful of legitimate emails (Table~\ref{tab:robust}). Second, the CNN is overconfident and overfits quickly, so its score tail is uninformative where the threshold lies. Third, D1's classes differ in source and style as much as in intent (Table~\ref{tab:e1} and the B1 weights), so a model can score well within D1 and still fail on mail from elsewhere (Table~\ref{tab:stress}). For a defender, the high ROC-AUC is encouraging for ranking and triage, but a threshold fixed on this corpus would overwhelm analysts or miss most phishing. Retuning the threshold on a sample of the target stream is the first step, since the ranking transfers while the threshold does not.
+
+\section{Limitations}
+(1) D1's ``phishing'' class is mostly commercial spam, so results describe malicious or unsolicited mail. (2) The label audit used an auditor on text only. (3) With 1,596 test legitimate emails, 0.1\% FPR is about one or two emails, so realized FPR and recall intervals are wide. (4) The stress corpus is one phishing collection and one mailing-list-heavy legitimate collection. (5) D2, a pre-trained transformer, and header or sender features were not run, and only one CNN configuration was trained, so we cannot say whether another deep model would do better. (6) The D1 commit hash and the training hardware were not recorded. (7) The effect of deduplication on the results was not measured. (8) The threat model excludes adaptive attackers.
+
+\section{Conclusion}
+A text-only classifier trained on D1 ranks malicious and unsolicited mail almost perfectly (ROC-AUC 0.997), but it does not meet the hypothesis: the CNN reached 25.9\% recall at 0.06\% FPR and TF-IDF 53.1\% at 0.19\%, against a target of 90\% at 0.1\%. The strict threshold rests on about two validation emails, the CNN is overconfident, and part of the skill is source identification, so the models transfer poorly (1--10\% recall on other sources). The protocol, with frozen splits, a freeze manifest and a single test scoring, was reproduced exactly in a second full run. Next steps, in order of expected value: collect at least 10,000 recent legitimate emails so a 0.1\% threshold rests on more than a couple of examples; rebalance sources so classes share formats and origins; split the phishing class into fraud and spam; calibrate the threshold on the target mail stream; and compare regularized or pre-trained models at the same operating point.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\appendices
+\section{AI Use}
+\label{app:ai}
+Claude was used throughout under the team's direction. It came up with the skeleton of the repo including over-view pseudo-code for the metrics harness, baselines, CNN, and post-training scripts. The team supplied the instructions and the data, ran the pipeline on their own machines, checked the outputs (including reproducing all hashes in a second run), and made the decisions, for example to skip D2. All numbers in this report come from result files produced by the code (Appendix~\ref{app:trace}), not from the model. The related-work claims were checked against the cited sources.
+
+\section{Team Contributions}
+\label{app:team}
+\begin{table}[h]
+\centering
+\caption{Documented contributions.}
+\label{tab:team}
+\small
+\begin{tabular}{p{1.9cm}p{5.5cm}}
+\toprule
+Member & Contribution \\
+\midrule
+Adam Levin & Data loader; stress-test data preparation; the CNN (B2); E1/E2 experiments; calibration; stress evaluation \\
+Jack Nardi & Data loader; stress-test data preparation; the CNN (B2); E1/E2 experiments; calibration; stress evaluation \\
+Owen Carter & Data acquisition; parsing; deduplication; label audit; frozen splits; B0; B1; metrics harness; split-leakage check \\
+Cassidy Khachetoorian & Data acquisition; parsing; deduplication; label audit; frozen splits; B0; B1; metrics harness; split-leakage check \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Number Trace}
+\label{app:trace}
+Every number in this report comes from \texttt{results/metrics.json}, which \texttt{src/make\_metrics.py} (\texttt{make metrics}) assembles from the result files written by the pipeline. Table~\ref{tab:trace} gives the key path and source file (the key \texttt{frozen\_0.1pct\_fpr} itself contains a dot). Figures are \texttt{results/figures/pr\_curves.png} and \texttt{recall\_at\_frozen\_threshold.png}, made by \texttt{src/make\_figures.py}.
+
+\begin{table*}[t]
+\centering
+\caption{Report numbers and where they come from (key paths in \texttt{results/metrics.json}; source file in \texttt{results/} or noted).}
+\label{tab:trace}
+\footnotesize
+\begin{tabular}{p{3.6cm}p{2.4cm}p{7.4cm}p{3cm}}
+\toprule
+Report item & Value & Key path & Source file \\
+\midrule
+D1 email rows & 22,644 & \mk{data.clean.rows_labels_0_1.total} & clean\_report.json \\
+Empty / short dropped & 709 / 215 & \mk{data.clean.status_counts.empty / .short} & clean\_report.json \\
+Exact duplicates removed & 4,716 & \mk{data.clean.exact_dups_removed} & clean\_report.json \\
+Clean emails (legit / phish) & 17,004 (10,637 / 6,367) & \mk{data.clean.after_exact_dedup} & clean\_report.json \\
+Near-dup clusters (rows) & 544 (1,586) & \mk{data.clean.minhash.multi_row_clusters, .rows_in_multi_row_clusters} & clean\_report.json \\
+Split sizes & 11,902 / 2,551 / 2,551 & \mk{data.splits} & splits\_report.json \\
+Near-dup pairs across splits & 0 of 1,702 & \mk{leakage.4_no_near_dup_pair_crosses_split.detail} & leakage\_report.json \\
+Audit weighted error & 0.76\% & \mk{audit.weighted_overall_E} & label\_audit\_result.json \\
+Audit error, unclear as error & 2.75\% & \mk{audit.sensitivity_E_unclear_as_error} & label\_audit\_result.json \\
+Stress set size, Part A, Part B & 18,580; 9,290; 8,614 & \mk{data.stress.usable_rows, .partA.n, .partB_scaled.n} & stress\_report.json \\
+Stress duplicates removed & 269 & \mk{data.stress.exact_dups_removed_within_stress} & stress\_report.json \\
+B2 test recall at frozen threshold & 25.9\% (23.2--28.7) & \mk{test.B2.frozen_0.1pct_fpr.recall, .recall_wilson95} & final\_test.json \\
+B2 test realized FPR & 0.06\% & \mk{test.B2.frozen_0.1pct_fpr.realized_fpr} & final\_test.json \\
+B1 test recall / FPR & 53.1\% / 0.19\% & \mk{test.B1.frozen_0.1pct_fpr.recall, .realized_fpr} & final\_test.json \\
+B0 test recall / ROC-AUC & 0.7\% / 0.583 & \mk{test.B0.frozen_0.1pct_fpr.recall, .roc_auc} & final\_test.json \\
+Precision at 1\% prevalence & 10.6 / 74.0 / 80.7\% & \mk{test.B0|B1|B2.frozen_0.1pct_fpr.precision_at_prevalence.0.01} & final\_test.json \\
+Test ROC-AUC B1 / B2 & 0.997 / 0.997 & \mk{test.B1|B2.frozen_0.1pct_fpr.roc_auc} & final\_test.json \\
+Fixed 0.5: B1, B2 recall / FPR & 97.0\%, 97.9\% / 0.94\%, 1.94\% & \mk{test.B1|B2.fixed_0.5.recall, .realized_fpr} & final\_test.json \\
+B2 threshold & 0.99986 & \mk{test.B2.frozen_0.1pct_fpr.threshold} & final\_test.json \\
+CNN training history & 6 epochs; loss 0.26 to 0.0007; best PR-AUC 0.989 & \mk{cnn_training.history} & cnn\_val.json \\
+CNN parameters / vocabulary & 4,061,697 / 30,000 & \mk{cnn_training.params, .vocab_size} & cnn\_val.json \\
+Bootstrap threshold and OOB recall & Table~\ref{tab:robust} & \mk{threshold_robustness.B1|B2} & threshold\_robustness.json \\
+E1 feature sets & Table~\ref{tab:e1} & \mk{e1.a_text_only, .b_text_plus_url_tokens, .c_formatting_only} & e1\_val.json \\
+E2 calibration error & 0.092 / 0.008 (B1); 0.010 (B2) & \mk{e2.B1.ece_raw, .ece_isotonic_crossfit; e2.B2.ece_raw} & e2\_val.json \\
+Top B1 terms & enron, linguistics, \dots & \mk{validation_baselines.B1_top_terms} & baselines\_val.json \\
+Stress recall, FPR, ROC-AUC & Table~\ref{tab:stress} & \mk{stress.A.models.B0|B1|B2; stress.B_scaled.models.B0|B1|B2} & stress\_eval.json \\
+Freeze manifest hashes (11 files) & --- & \mk{freeze_manifest_sha256} & freeze\_manifest.json \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Proposal and Checkpoint}
+The project proposal is included as \texttt{report/proposal.pdf}. The checkpoint document is to be placed at \texttt{report/checkpoint.pdf}.
+
+
+\end{document}
