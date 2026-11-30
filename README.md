@@ -1,7 +1,4 @@
-# CSEC 520/620: Project 4 Template (Detecting SMS Spam)
-
-Starter repository for **Project 4: Detecting SMS Spam (unstructured text)**. It enforces the course
-**reproducibility standard**:
+# CSEC 520/620: Project 3 Detecting Phising Emails
 
 > A grader can recreate your results from your repository in **one command**.
 
@@ -16,134 +13,94 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt    # (or just: make setup)
 
-make reproduce        # == python -m src.run --config config.yaml
+make reproduce
 ```
+A full run trains the CNN on CPU (30-minute budget, usually less) and writes `results/`.
 
-Out of the box this runs on a **tiny bundled sample** (no download) and writes `results/metrics.json` and
-figures. The sample only exists so you can debug quickly; the deliverable uses the real corpus: see
-`data/README.md`, then set in `config.yaml`:
+## Data
 
-```yaml
-data:
-  source: file
-  path: data/SMSSpamCollection
-```
+Raw data is **not committed**. Put these under `data/raw/` as described in `data/README.md`:
 
----
+- **D1** (primary and only training source): `cybersectony/PhishingEmailDetectionv2.0` from Hugging Face, cloned with `git clone` and three parquet files renamed to `train.parquet`, `validation.parquet`, `test.parquet`.
+- **Stress corpus** (held-out, never trained on): Nazario and CEAS-08 (plus two files used only by the overlap probe) from the Champa et al. curated phishing-email datasets.
 
-## What you have to write
+The second dataset in the project outline (D2, `zefang-liu/phishing-email-dataset`) was **not used**. D1 passed the label audit and the 10,000-email floor, and the team chose D1 alone. Provenance, checksums and licences are in `data/ACCESS.md`.
 
-| Piece | Status | Purpose |
-|---|---|---|
-| `src/data.py`, `src/features.py`, `src/models.py`, `src/evaluate.py`, `src/run.py` | provided | loading, the two split protocols, TF-IDF/counts (fitted on training text only), linear SVM, KNN, exploratory k-means, metrics, figures |
-| `NaiveBayesReference` in `src/naive_bayes.py` | provided | wraps scikit-learn; lets the pipeline run, and is your **correctness oracle** |
-| `NaiveBayesScratch` in `src/naive_bayes.py` | **stubs** | **Yours to implement.** This is the assignment. |
+## Pipeline (what `make reproduce` does)
 
-Implement, roughly in this order (the model and equations are in the file's docstring and in your course notes on Naive Bayes):
+| Stage | Target | What it does | Main outputs |
+| --- | --- | --- | --- |
+| Setup | `check-raw`, `test` | Verify raw checksums; run the 14 unit tests | |
+| Data | `data` | Normalize and dedup D1, MinHash near-duplicate clusters, label audit, cluster-based 70/15/15 split, stress corpus | `data/clean.parquet`, `data/splits.csv` (frozen), `data/stress_*.parquet`, `results/*_report.json` |
+| Pre-freeze | `pre-freeze` | Baselines B0/B1, CNN B2, leakage check, validation scores, threshold bootstrap, E1 features, E2 calibration | `artifacts/`, `results/baselines_val.json`, `cnn_val.json`, `e1_val.json`, `e2_val.json`, `threshold_robustness.json` |
+| Freeze | `freeze` | Hash model files, data and thresholds into a manifest | `results/freeze_manifest.json` |
+| Post-freeze | `final-test`, `stress-eval`, `figures`, `bundle` | Score test **once**, score the stress corpus, make figures, zip results | `results/final_test.json`, `stress_eval.json`, `results/figures/`, `results_bundle.zip` |
 
-1. `_class_log_prior`: log class priors from the label counts
-2. `_feature_log_prob`: per-class word log-probabilities with **add-alpha (Laplace) smoothing**
-3. `fit`: sets `classes_`, `class_log_prior_`, `feature_log_prob_`
-4. `predict_log_proba`: normalized log posteriors, in **log space** (log-sum-exp)
-5. `predict`
+`make probe` is separate: it measures how much each candidate stress corpus overlaps D1 (needs all four stress CSVs).
 
-Then flip the switch in `config.yaml`:
+## Models
 
-```yaml
-naive_bayes:
-  implementation: scratch     # was: reference
-```
+- **B0** rule baseline: fixed-weight keyword, URL and capitalization score (nothing is learned).
+- **B1** TF-IDF (word 1-2 grams, 50k features) + logistic regression.
+- **B2** text CNN: 256 tokens, 128-d embeddings, convolution widths 3/4/5, 128 filters each, max-pool, dense 64, dropout 0.3.
 
-Use NumPy (and `scipy.special.logsumexp` if you like). **Do not call a library Naive Bayes inside
-`NaiveBayesScratch`.** The linear SVM, KNN, TF-IDF and the metrics may use scikit-learn.
+All are fit on the train split only. The operating threshold is the 99.9th percentile of validation legitimate scores.
+
 
 ### Checking your work
 
 ```bash
 make test        # tests for your code SKIP until you implement it, then must pass
 make reproduce   # with compare_to_reference: true, records agreement with scikit-learn
-make grade       # the objective harness the grader runs
 ```
-
-`make reproduce` on the scratch path writes a `reference_check` block per protocol:
-
-```json
-"reference_check": {"prediction_agreement": 1.0, "max_abs_diff_log_prob": 1e-15,
-                    "max_abs_diff_feature_log_prob": 0.0}
-```
-
-Agreement near 1.0 with tiny differences means your implementation estimates the same model as scikit-learn.
 
 ---
-
-## Tasks (see the project handout)
-
-- **Features:** build TF-IDF (and count) vectors. Explore the options in `config.yaml -> features`
-  (n-grams, `min_df`, `sublinear_tf`, lowercasing) and record what helps.
-- **Naive Bayes:** yours. Sweep `alpha` (`evaluate.alpha_sweep`, including 0) and explain what you see.
-- **Linear SVM:** choose `C` by cross-validation **on the training data only**.
-- **KNN** with k = 1, 3, 5, and **k-means** on the LSI-reduced vectors (optionally your Project 2 code:
-  copy it to `src/p2_kmeans.py` and set `kmeans.implementation: p2`).
-- **Evaluate** under both protocols: the paper's (`paper`: first 30% for training) and a `stratified` split.
-  Report precision, recall (Spam Caught), Blocked Ham, F1, MCC and ROC-AUC / PR-AUC, not accuracy alone.
-- **Compare** with Almeida et al. (2011).
-- **Exploratory (Enron-Spam), worth up to 10 extra points (5 cross-corpus transfer + 5 comparison with Metsis et al.):** repeat the study on the larger Enron-Spam e-mail corpus and test how well a filter transfers
-  between SMS and e-mail (`evaluate.cross_corpus: true`). Download steps are in `data/README.md`; compare with Metsis et al. (2006).
 
 ## Repository layout
 
 ```
-├── config.yaml         # all knobs live here (edit this, not the code)
-├── Makefile            # setup / reproduce / test / lint / grade / clean
-├── requirements.txt    # minimal pip dependencies
+├── Makefile            # setup / data / models / freeze / evaluation / reproduce
+├── requirements.txt    # pip dependencies
+├── SUBMISSION.md       # what we are handing in, headline results, known deviations
+├── config.yaml         # leftover from the SMS-spam skeleton; NOT used by this project
 ├── src/
-│   ├── data.py         # load the corpus, de-duplicate, paper / stratified splits
-│   ├── features.py     # TF-IDF / counts, fitted on TRAIN only
-│   ├── naive_bayes.py  # NaiveBayesReference (given) + NaiveBayesScratch (YOURS)
-│   ├── models.py       # linear SVM, KNN, exploratory k-means
-│   ├── evaluate.py     # metrics (SC%, BH%, MCC, ROC/PR-AUC) and figures
-│   └── run.py          # single entry point: python -m src.run
-├── tests/              # smoke tests + a tiny bundled sample (fixtures/)
-├── data/               # NOT committed: see data/README.md
-├── results/            # regenerated by `make reproduce`
-├── report/             # your IEEE-format report
-├── grading/            # agent-gradable: rubric + auto harness + protocol
-└── .github/workflows/  # CI: lint + tests + a sanity reproduce run
+│   ├── normalize.py, build_clean.py, make_splits.py, build_stress.py   # data pipeline
+│   ├── audit_sample.py, audit_score.py, audit_agreement.py             # label audit
+│   ├── overlap_probe.py, check_raw.py, data_io.py                      # data checks and loading
+│   ├── metrics.py, b0_rule.py, b1_tfidf_lr.py, run_baselines.py        # metrics and baselines
+│   ├── cnn_tokenizer.py, cnn_data.py, cnn_model.py, cnn_train.py       # deep model B2
+│   ├── model_io.py, export_scores.py, bootstrap_ci.py, e1_features.py, calibrate.py
+│   ├── leakage_check.py, freeze.py, final_eval.py, stress_eval.py, make_figures.py, bundle_results.py
+│   └── (skeleton files data.py, features.py, models.py, naive_bayes.py, evaluate.py, run.py are the unused SMS template)
+├── tests/              # 14 unit tests (normalization, metrics, CNN, post-training)
+├── audit/              # label-audit sample and labels
+├── docs/               # PROJECT_LOG.md (chronological log), step-to-file maps, label-audit protocol
+├── data/               # NOT committed except README.md, ACCESS.md, see data/README.md
+├── artifacts/          # trained model files (regenerated)
+└── results/            # JSON results, score CSVs, figures (regenerated by `make reproduce`)
 ```
 
-## Evaluation rules
 
-- **Fit on training data only**: vocabulary, IDF weights, and every hyperparameter (alpha, C, k).
-  Never use the test set to choose anything.
-- **Duplicates** in the corpus can put the same message in train and test; `data.deduplicate` handles it.
-  Say what you chose and what it changed.
-- **Baseline to beat:** labelling everything ham scores 86.6% accuracy while catching no spam.
-- Work in **log space**; smooth your counts; remember the base rate.
+## Known limitations
 
-## Requirements checklist (per the project handout)
+- D1's "phishing" class is mostly commercial spam, so the claim is about *malicious or unsolicited* mail.
+- Formatting alone separates D1's classes (ROC-AUC 0.76): part of the skill is source identification.
+- The stress corpus is one phishing collection and one mailing-list-heavy legitimate collection.
 
-- [ ] `make reproduce` runs clean from a fresh environment on the real corpus
-- [ ] `naive_bayes.implementation: scratch`: results come from YOUR code
-- [ ] Naive Bayes written from scratch (no library Naive Bayes in `NaiveBayesScratch`)
-- [ ] Vectorizer fitted on training text only; hyperparameters chosen without the test set
-- [ ] Both protocols reported; precision/recall/F1/MCC/Spam Caught/Blocked Ham/AUC
-- [ ] Duplicate handling explained
-- [ ] Comparison with the paper
-- [ ] Report in IEEE format (`report/`), numbers matching `results/metrics.json`
-- [ ] `SUBMISSION.md` filled in
-- [ ] (bonus, up to +10) Exploratory Enron-Spam work done and reported
+The full discussion is in the final report.
+
 
 ## Submitting
 
 ```bash
-git add -A && git commit -m "p4 final" && git push
-git tag p4-final && git push origin p4-final
+git add -A && git commit -m "p3 final" && git push
+git tag p3-final && git push origin p3-final
 ```
 
-Submit your repository URL and the `p4-final` tag.
+Submit your repository URL and the `p3-final` tag.
 
 ## Academic integrity & AI use
 
 Follow the syllabus AI-use policy: assistants are allowed as aids, but acknowledge substantive AI use and
-**do not submit AI-generated implementations of the algorithm you were asked to build**. Writing
-`NaiveBayesScratch` yourself is the point of this project.
+**do not submit AI-generated implementations of the algorithm you were asked to build**.
+AI was used to help us generate the outline for code and decisions we might need to make, it was not used for any final decisions or to substantially generate code.
