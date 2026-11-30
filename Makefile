@@ -112,9 +112,12 @@ stress-eval:
 figures:
 	$(PY) -m src.make_figures
 
+metrics:
+	$(PY) -m src.make_metrics
+
 # ---------------- AGGREGATES ----------------
 pre-freeze: baselines train leakage scores robustness e1 calibrate
-post-freeze: freeze final-test stress-eval leakage figures bundle
+post-freeze: freeze final-test stress-eval leakage figures metrics
 
 # Full pipeline in the order used by the team. Raw data must already be in data/raw/.
 reproduce: check-raw test data pre-freeze post-freeze
