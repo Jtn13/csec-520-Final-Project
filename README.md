@@ -104,3 +104,4 @@ Submit your repository URL and the `p3-final` tag.
 Follow the syllabus AI-use policy: assistants are allowed as aids, but acknowledge substantive AI use and
 **do not submit AI-generated implementations of the algorithm you were asked to build**.
 AI was used to help us generate the outline for code and decisions we might need to make, it was not used for any final decisions or to substantially generate code.
+
